@@ -7,6 +7,7 @@ const { createAcmeManager } = require('./acmeManager');
 const { createAcmeChallengeStore } = require('./acmeChallengeStore');
 const { createHttpRedirectHandler } = require('./httpChallenge');
 const { createHostsStore } = require('./hostsConfig');
+const { createHostsApiHandler } = require('./hostsApi');
 const {
   createLogStore,
   createProxyRequestHandler,
@@ -28,6 +29,14 @@ const challengeStore = createAcmeChallengeStore();
 const hostsStore = createHostsStore({
   baseDir: process.cwd()
 });
+const hostsApiHandler = config.hostsApi.enabled
+  ? createHostsApiHandler({
+    adminHost: config.hostsApi.adminHost,
+    apiKey: config.hostsApi.apiKey,
+    getFilePath: () => hostsStore.getFilePath(),
+    logStore
+  })
+  : null;
 
 let initialHostsSnapshot;
 
@@ -144,6 +153,7 @@ const app = createProxyRequestHandler({
   config,
   tracker,
   logStore,
+  hostsApiHandler,
   getLogSummary: () => {
     const httpStats = tracker.snapshot();
 
@@ -164,7 +174,8 @@ const upgradeHandler = createUpgradeProxyHandler({
   hosts: getHosts,
   config,
   tracker,
-  logStore
+  logStore,
+  hostsApiAdminHost: config.hostsApi.enabled ? config.hostsApi.adminHost : ''
 });
 
 const applyServerTimeouts = (server) => {
@@ -250,7 +261,8 @@ const httpServer = http.createServer(
   createHttpRedirectHandler({
     challengeStore,
     hosts: getHosts,
-    logStore
+    logStore,
+    hostsApiHandler
   })
 );
 

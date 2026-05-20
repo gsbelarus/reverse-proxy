@@ -1,0 +1,27 @@
+services:
+  reverse-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: gsbelarus/reverse-proxy:latest
+    container_name: reverse-proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./hosts.json:/app/hosts.json:rw
+      - ./ssl:/app/ssl:ro
+      - ./acme-data:/app/acme-data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - proxy_network
+
+networks:
+  proxy_network:
+    name: proxy_network
+    driver: bridge
