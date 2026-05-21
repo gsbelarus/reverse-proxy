@@ -82,11 +82,18 @@ const createHttpRedirectHandler = ({ challengeStore, hosts, logStore, hostsApiHa
   }
 
   if (hostsApiHandler) {
-    void Promise.resolve(hostsApiHandler(req, res)).then((handled) => {
-      if (!handled) {
-        continueHttpRedirect({ hosts, logStore, req, res });
-      }
-    });
+    void Promise.resolve()
+      .then(() => hostsApiHandler(req, res))
+      .then((handled) => {
+        if (!handled) {
+          continueHttpRedirect({ hosts, logStore, req, res });
+        }
+      })
+      .catch(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          continueHttpRedirect({ hosts, logStore, req, res });
+        }
+      });
     return;
   }
 
