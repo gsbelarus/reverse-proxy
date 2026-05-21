@@ -725,9 +725,10 @@ const createProxyRequestHandler = ({
   tracker,
   logStore,
   getLogSummary,
+  hostsApiHandler = null,
   clientFactory = defaultClientFactory
 }) => {
-  return (req, res) => {
+  const handleRequest = (req, res) => {
     if (req.url === '/_reverse_proxy_log' && req.method === 'GET') {
       const summary =
         typeof getLogSummary === 'function'
@@ -937,6 +938,33 @@ const createProxyRequestHandler = ({
     addListener(cleanupFns, upstreamReq, 'error', failRequest);
     req.pipe(upstreamReq);
   };
+
+  return (req, res) => {
+    if (hostsApiHandler) {
+      void Promise.resolve()
+        .then(() => hostsApiHandler(req, res))
+        .then((handled) => {
+          if (!handled) {
+            handleRequest(req, res);
+          }
+        })
+        .catch((error) => {
+          console.error('hostsApiHandler failed', error);
+
+          if (!res.headersSent && !res.writableEnded) {
+            handleRequest(req, res);
+            return;
+          }
+
+          if (!res.writableEnded) {
+            res.destroy(error);
+          }
+        });
+      return;
+    }
+
+    handleRequest(req, res);
+  };
 };
 
 const createRawUpgradeRequest = (req, headers) => {
@@ -982,12 +1010,22 @@ const createUpgradeProxyHandler = ({
   config,
   tracker,
   logStore,
+  hostsApiAdminHost = '',
   socketFactory = defaultUpgradeSocketFactory
 }) => {
   return (req, socket, head) => {
     tracker.recordRequest();
     const resolution = resolveHostMapping(req.headers?.host, hosts);
     const ctx = createRequestContext({ req, resolution, config, kind: 'upgrade' });
+
+    if (hostsApiAdminHost && ctx.routeHost === hostsApiAdminHost) {
+      const result = classifyProxyError(
+        createProxyError('REVERSE_PROXY_NOT_FOUND', 'WebSocket upgrades are not supported on the hosts API domain')
+      );
+      writeUpgradeErrorResponse(socket, result, ctx.requestId);
+      logStore.append(createLogEntry(ctx, result, tracker.snapshot()));
+      return;
+    }
 
     if (!ctx.target) {
       const result = classifyProxyError(

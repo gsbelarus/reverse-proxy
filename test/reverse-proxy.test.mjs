@@ -14,8 +14,15 @@ const require = createRequire(import.meta.url);
 
 const { createAcmeChallengeStore } = require('../src/acmeChallengeStore.js');
 const { createAcmeManager } = require('../src/acmeManager.js');
-const { getRuntimeConfig, resolveHostMapping } = require('../src/config.js');
-const { createHostsStore, loadHostsConfig } = require('../src/hostsConfig.js');
+const { getRuntimeConfig, parseHostsApiUrl, resolveHostMapping } = require('../src/config.js');
+const {
+  addHostEntry,
+  createHostsStore,
+  loadHostsConfig,
+  readHostsFileRaw,
+  removeHostEntry
+} = require('../src/hostsConfig.js');
+const { createHostsApiHandler } = require('../src/hostsApi.js');
 const { createHttpRedirectHandler } = require('../src/httpChallenge.js');
 const {
   applyDownstreamTimeoutBudget,
@@ -174,7 +181,8 @@ const createProxyFixture = ({
   hosts,
   config = createConfig(),
   clientFactory,
-  socketFactory
+  socketFactory,
+  hostsApiAdminHost = ''
 }) => {
   const tracker = createRequestTracker({
     maxParallelRequests: config.maxParallelRequests
@@ -192,6 +200,7 @@ const createProxyFixture = ({
     config,
     tracker,
     logStore,
+    hostsApiAdminHost,
     ...(socketFactory ? { socketFactory } : {})
   });
   const server = http.createServer(handler);
@@ -466,6 +475,309 @@ test('hosts store keeps the last known good config during hot reload failures', 
 
   assert.deepEqual(Object.keys(store.getHosts()), ['api.example.com']);
   assert.match(reloadErrors[0], /Failed to parse hosts config/);
+});
+
+test('parseHostsApiUrl extracts hostname from public URL', () => {
+  assert.equal(parseHostsApiUrl('https://proxy.mydomain.com'), 'proxy.mydomain.com');
+  assert.equal(parseHostsApiUrl('proxy.mydomain.com'), 'proxy.mydomain.com');
+  assert.equal(parseHostsApiUrl(''), '');
+});
+
+test('getRuntimeConfig enables hosts API only when URL and key are set', () => {
+  const enabled = getRuntimeConfig({
+    REVERSE_PROXY_HOSTS_API_URL: 'https://proxy.mydomain.com',
+    REVERSE_PROXY_HOSTS_API_KEY: 'secret'
+  });
+
+  assert.equal(enabled.hostsApi.enabled, true);
+  assert.equal(enabled.hostsApi.adminHost, 'proxy.mydomain.com');
+  assert.equal(enabled.hostsApi.apiKey, 'secret');
+
+  const disabled = getRuntimeConfig({
+    REVERSE_PROXY_HOSTS_API_URL: 'https://proxy.mydomain.com'
+  });
+
+  assert.equal(disabled.hostsApi.enabled, false);
+});
+
+test('hosts config add and remove entries on disk', (t) => {
+  const tempDir = createTempDir();
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  writeHostsConfigFile(tempDir, {
+    $schema: './hosts.schema.json',
+    'api.example.com': {
+      host: '127.0.0.1',
+      port: 3001,
+      protocol: 'http:',
+      mode: 'http-proxy'
+    }
+  });
+
+  const filePath = path.join(tempDir, 'hosts.json');
+
+  addHostEntry({
+    filePath,
+    hostname: 'new.example.com',
+    target: {
+      host: '127.0.0.1',
+      port: 3005,
+      protocol: 'http:',
+      mode: 'http-proxy'
+    }
+  });
+
+  const afterAdd = readHostsFileRaw({ filePath });
+
+  assert.deepEqual(afterAdd['new.example.com'], {
+    host: '127.0.0.1',
+    port: 3005,
+    protocol: 'http:',
+    mode: 'http-proxy'
+  });
+  assert.equal(afterAdd.$schema, './hosts.schema.json');
+
+  removeHostEntry({ filePath, hostname: 'new.example.com' });
+
+  const afterRemove = readHostsFileRaw({ filePath });
+
+  assert.equal(afterRemove['new.example.com'], undefined);
+  assert.deepEqual(afterRemove['api.example.com'], {
+    host: '127.0.0.1',
+    port: 3001,
+    protocol: 'http:',
+    mode: 'http-proxy'
+  });
+});
+
+test('hosts config add rejects reserved host names', (t) => {
+  const tempDir = createTempDir();
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  writeHostsConfigFile(tempDir, {
+    $schema: './hosts.schema.json',
+    'api.example.com': {
+      host: '127.0.0.1',
+      port: 3001,
+      protocol: 'http:',
+      mode: 'http-proxy'
+    }
+  });
+
+  const filePath = path.join(tempDir, 'hosts.json');
+
+  assert.throws(
+    () =>
+      addHostEntry({
+        filePath,
+        hostname: '$schema',
+        target: {
+          host: '127.0.0.1',
+          port: 3002,
+          protocol: 'http:',
+          mode: 'http-proxy'
+        }
+      }),
+    (error) => error.code === 'HOST_NAME_RESERVED'
+  );
+
+  assert.equal(readHostsFileRaw({ filePath }).$schema, './hosts.schema.json');
+});
+
+test('hosts config add rejects duplicate host entries', (t) => {
+  const tempDir = createTempDir();
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  writeHostsConfigFile(tempDir, {
+    'api.example.com': {
+      host: '127.0.0.1',
+      port: 3001,
+      protocol: 'http:',
+      mode: 'http-proxy'
+    }
+  });
+
+  const filePath = path.join(tempDir, 'hosts.json');
+
+  assert.throws(
+    () =>
+      addHostEntry({
+        filePath,
+        hostname: 'api.example.com',
+        target: {
+          host: '127.0.0.1',
+          port: 3002,
+          protocol: 'http:',
+          mode: 'http-proxy'
+        }
+      }),
+    /already exists/
+  );
+});
+
+test('hosts API serves management routes only on the configured admin host', async (t) => {
+  const tempDir = createTempDir();
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  writeHostsConfigFile(tempDir, {
+    'api.example.com': {
+      host: '127.0.0.1',
+      port: 3001,
+      protocol: 'http:',
+      mode: 'http-proxy'
+    }
+  });
+
+  const filePath = path.join(tempDir, 'hosts.json');
+  const apiKey = 'test-hosts-api-key';
+  let hostsChangedCount = 0;
+  const handler = createHostsApiHandler({
+    adminHost: 'proxy.mydomain.com',
+    apiKey,
+    getFilePath: () => filePath,
+    logStore: createLogStore({ maxEntries: 20 }),
+    onHostsChanged: () => {
+      hostsChangedCount += 1;
+    }
+  });
+
+  const server = http.createServer((req, res) => {
+    void Promise.resolve(handler(req, res)).then((handled) => {
+      if (!handled) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+      }
+    });
+  });
+
+  t.after(() => closeServer(server));
+
+  const port = await listen(server);
+
+  const requestApi = ({ host, method, path, body, token, apiKeyHeader }) =>
+    new Promise((resolve, reject) => {
+      const headers = {
+        host,
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(apiKeyHeader ? { 'x-api-key': apiKeyHeader } : {})
+      };
+
+      if (body) {
+        headers['content-type'] = 'application/json';
+        headers['content-length'] = Buffer.byteLength(body);
+      }
+
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          method,
+          path,
+          headers
+        },
+        (res) => {
+          const chunks = [];
+
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => {
+            resolve({
+              statusCode: res.statusCode,
+              body: Buffer.concat(chunks).toString('utf8')
+            });
+          });
+        }
+      );
+
+      req.on('error', reject);
+
+      if (body) {
+        req.write(body);
+      }
+
+      req.end();
+    });
+
+  const unauthorized = await requestApi({
+    host: 'proxy.mydomain.com',
+    method: 'GET',
+    path: '/api/hosts'
+  });
+
+  assert.equal(unauthorized.statusCode, 401);
+
+  const wrongHost = await requestApi({
+    host: 'other.example.com',
+    method: 'GET',
+    path: '/api/hosts',
+    token: apiKey
+  });
+
+  assert.equal(wrongHost.statusCode, 404);
+
+  const listed = await requestApi({
+    host: 'proxy.mydomain.com',
+    method: 'GET',
+    path: '/api/hosts',
+    token: apiKey
+  });
+
+  assert.equal(listed.statusCode, 200);
+
+  const listedWithApiKeyHeader = await requestApi({
+    host: 'proxy.mydomain.com',
+    method: 'GET',
+    path: '/api/hosts',
+    apiKeyHeader: apiKey
+  });
+
+  assert.equal(listedWithApiKeyHeader.statusCode, 200);
+  assert.deepEqual(JSON.parse(listed.body)['api.example.com'], {
+    host: '127.0.0.1',
+    port: 3001,
+    protocol: 'http:',
+    mode: 'http-proxy'
+  });
+
+  const created = await requestApi({
+    host: 'proxy.mydomain.com',
+    method: 'POST',
+    path: '/api/hosts/new.example.com',
+    token: apiKey,
+    body: JSON.stringify({
+      host: '127.0.0.1',
+      port: 3005,
+      protocol: 'http:',
+      mode: 'http-proxy'
+    })
+  });
+
+  assert.equal(created.statusCode, 201);
+
+  const duplicate = await requestApi({
+    host: 'proxy.mydomain.com',
+    method: 'POST',
+    path: '/api/hosts/new.example.com',
+    token: apiKey,
+    body: JSON.stringify({
+      host: '127.0.0.1',
+      port: 3006,
+      protocol: 'http:',
+      mode: 'http-proxy'
+    })
+  });
+
+  assert.equal(duplicate.statusCode, 409);
+
+  const removed = await requestApi({
+    host: 'proxy.mydomain.com',
+    method: 'DELETE',
+    path: '/api/hosts/new.example.com',
+    token: apiKey
+  });
+
+  assert.equal(removed.statusCode, 200);
+  assert.equal(readHostsFileRaw({ filePath })['new.example.com'], undefined);
+  assert.equal(hostsChangedCount, 2);
 });
 
 test('host resolution strips www prefix and port', () => {
@@ -1698,6 +2010,52 @@ test('http requests reject tls-passthrough targets as unsupported', async (t) =>
   assert.equal(response.statusCode, 502);
   assert.equal(body.error.type, 'unsupported_target');
   assert.equal(body.error.code, 'REVERSE_PROXY_UNSUPPORTED_TARGET');
+});
+
+test('upgrade requests reject hosts API admin domain with request id and logging', async (t) => {
+  const fixture = createProxyFixture({
+    hostsApiAdminHost: 'proxy.mydomain.com',
+    hosts: {
+      'proxy.mydomain.com': {
+        host: '127.0.0.1',
+        port: 3001,
+        protocol: 'http:',
+        mode: 'http-proxy'
+      }
+    }
+  });
+
+  const proxyPort = await listen(fixture.server);
+  t.after(() => closeServer(fixture.server));
+
+  const rawResponse = await new Promise((resolve, reject) => {
+    const client = net.connect({ host: '127.0.0.1', port: proxyPort }, () => {
+      client.write(
+        'GET /api/hosts HTTP/1.1\r\nHost: proxy.mydomain.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
+      );
+    });
+
+    let data = '';
+    client.setEncoding('utf8');
+    client.on('data', (chunk) => {
+      data += chunk;
+    });
+    client.on('end', () => resolve(data));
+    client.on('error', reject);
+  });
+
+  assert.match(rawResponse, /404 Not Found/);
+  assert.doesNotMatch(rawResponse, /x-request-id: undefined/);
+  assert.match(rawResponse, /x-request-id: [0-9a-f-]{36}/i);
+
+  const body = JSON.parse(rawResponse.slice(rawResponse.indexOf('{')));
+  const entry = fixture.logStore.snapshot(fixture.tracker.snapshot()).entries[0];
+
+  assert.equal(body.requestId, entry.edgeRequestId);
+  assert.equal(entry.kind, 'upgrade');
+  assert.equal(entry.routeHost, 'proxy.mydomain.com');
+  assert.equal(entry.resultCategory, 'not_found');
+  assert.equal(fixture.tracker.snapshot().totalRequests, 1);
 });
 
 test('upgrade requests reject tls-passthrough targets as unsupported', async (t) => {

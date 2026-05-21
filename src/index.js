@@ -7,6 +7,7 @@ const { createAcmeManager } = require('./acmeManager');
 const { createAcmeChallengeStore } = require('./acmeChallengeStore');
 const { createHttpRedirectHandler } = require('./httpChallenge');
 const { createHostsStore } = require('./hostsConfig');
+const { createHostsApiHandler } = require('./hostsApi');
 const {
   createLogStore,
   createProxyRequestHandler,
@@ -28,6 +29,8 @@ const challengeStore = createAcmeChallengeStore();
 const hostsStore = createHostsStore({
   baseDir: process.cwd()
 });
+
+let hostsApiHandler = null;
 
 let initialHostsSnapshot;
 
@@ -117,6 +120,31 @@ hostsStore.watch({
   }
 });
 
+const notifyHostsChanged = () => {
+  try {
+    const snapshot = hostsStore.reload();
+    void handleHostsReload(snapshot);
+  } catch (error) {
+    logStore.append({
+      timestamp: new Date().toISOString(),
+      type: 'config',
+      event: 'hosts_config_reload_failed',
+      filePath: hostsStore.getFilePath(),
+      message: error.message
+    });
+  }
+};
+
+if (config.hostsApi.enabled) {
+  hostsApiHandler = createHostsApiHandler({
+    adminHost: config.hostsApi.adminHost,
+    apiKey: config.hostsApi.apiKey,
+    getFilePath: () => hostsStore.getFilePath(),
+    logStore,
+    onHostsChanged: notifyHostsChanged
+  });
+}
+
 const sslOptions = {
   SNICallback: (servername, cb) => {
     const certificateResolution = tlsRegistry.lookup(servername);
@@ -144,6 +172,7 @@ const app = createProxyRequestHandler({
   config,
   tracker,
   logStore,
+  hostsApiHandler,
   getLogSummary: () => {
     const httpStats = tracker.snapshot();
 
@@ -164,7 +193,8 @@ const upgradeHandler = createUpgradeProxyHandler({
   hosts: getHosts,
   config,
   tracker,
-  logStore
+  logStore,
+  hostsApiAdminHost: config.hostsApi.enabled ? config.hostsApi.adminHost : ''
 });
 
 const applyServerTimeouts = (server) => {
@@ -250,7 +280,8 @@ const httpServer = http.createServer(
   createHttpRedirectHandler({
     challengeStore,
     hosts: getHosts,
-    logStore
+    logStore,
+    hostsApiHandler
   })
 );
 

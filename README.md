@@ -81,6 +81,78 @@ Example `hosts.json`:
 
 The proxy still normalizes a leading `www.` prefix before route lookup.
 
+### Hosts management API
+
+When both `REVERSE_PROXY_HOSTS_API_URL` and `REVERSE_PROXY_HOSTS_API_KEY` are set, the proxy exposes a small JSON API on that public hostname over the existing listeners on ports `80` and `443`. No extra port is opened.
+
+- `REVERSE_PROXY_HOSTS_API_URL`: public URL such as `https://proxy.mydomain.com`; only the hostname is used.
+- `REVERSE_PROXY_HOSTS_API_KEY`: shared secret sent as `Authorization: Bearer <key>` or `X-API-Key: <key>`.
+
+The repository `hosts.json` does not ship with a placeholder admin route. To use the API, add a host entry whose key matches the hostname from `REVERSE_PROXY_HOSTS_API_URL` (for example `proxy.mydomain.com` when the URL is `https://proxy.mydomain.com`). Use a normal `http-proxy` target object. Requests under `/api/hosts` are answered by the management API before any upstream proxying runs, so for API-only use of that hostname the `port` and `host` fields are not consulted — pick any values that satisfy the schema (they are still required keys). Do not use the admin hostname for ordinary application traffic: any other path on that host would be proxied using the configured `host` and `port`. You still need TLS for that hostname on port `443` (manual files under `ssl/<domain>/` or ACME once the host is listed in `hosts.json`).
+
+Example admin entry in `hosts.json` (replace the hostname with yours; `port` is arbitrary here):
+
+```json
+"proxy.mydomain.com": {
+  "host": "localhost",
+  "port": 1,
+  "protocol": "http:",
+  "mode": "http-proxy"
+}
+```
+
+Endpoints:
+
+- `GET /api/hosts` — read the current `hosts.json` contents from disk
+- `POST /api/hosts/:hostname` — add a host entry; request body is the target object
+- `DELETE /api/hosts/:hostname` — remove a host entry
+
+Example `.env`:
+
+```dotenv
+REVERSE_PROXY_HOSTS_API_URL=https://proxy.mydomain.com
+REVERSE_PROXY_HOSTS_API_KEY=your-secret-key
+```
+
+Example requests (replace the host and key with your values):
+
+```bash
+# List all entries from hosts.json
+curl -sS -H "Authorization: Bearer your-secret-key" \
+  https://proxy.mydomain.com/api/hosts
+
+# Same request using X-API-Key instead of Authorization
+curl -sS -H "X-API-Key: your-secret-key" \
+  https://proxy.mydomain.com/api/hosts
+
+# Add a new http-proxy route
+curl -sS -X POST \
+  -H "Authorization: Bearer your-secret-key" \
+  -H "Content-Type: application/json" \
+  -d '{"host":"localhost","port":3005,"protocol":"http:","mode":"http-proxy"}' \
+  https://proxy.mydomain.com/api/hosts/new.example.com
+
+# Add a tls-passthrough route
+curl -sS -X POST \
+  -H "Authorization: Bearer your-secret-key" \
+  -H "Content-Type: application/json" \
+  -d '{"host":"localhost","port":5349,"mode":"tls-passthrough"}' \
+  https://proxy.mydomain.com/api/hosts/turn.example.com
+
+# Remove a host entry
+curl -sS -X DELETE \
+  -H "Authorization: Bearer your-secret-key" \
+  https://proxy.mydomain.com/api/hosts/new.example.com
+```
+
+The same endpoints are also available over HTTP on port `80` for the admin hostname (useful for local debugging; prefer HTTPS in production).
+
+Response codes: `200` / `201` on success, `400` validation error, `401` missing or invalid key, `404` host not found on delete, `409` host already exists on add, `405` unsupported method, `413` request body too large.
+
+Successful writes update `hosts.json` on disk, reload routing immediately, and trigger a Let's Encrypt sync for new TLS-terminated hostnames (the same work that happens after a container restart). A file watcher remains as a backup when the file changes outside the API. In Docker, mount `hosts.json` read-write (`:rw`), not `:ro`.
+
+The admin hostname still needs a valid TLS certificate on port `443` (manual files under `ssl/<domain>/` or ACME after the domain is present in `hosts.json` as an `http-proxy` route).
+
 ## Reliability Controls
 
 The reverse proxy now applies explicit lifecycle controls to proxied HTTP requests, HTTP upgrade traffic, and TURN/TLS passthrough tunnels:
@@ -103,6 +175,8 @@ The reverse proxy now applies explicit lifecycle controls to proxied HTTP reques
 - `REVERSE_PROXY_MAX_PARALLEL_REQUESTS`: maximum concurrent proxied HTTP requests, upgrade tunnels, or TURN/TLS passthrough tunnels before the relevant path rejects or closes new work. Default: `256`
 - `REVERSE_PROXY_INBOUND_TIMEOUT_MS`: inbound server timeout for client connections. Default: `900000`
 - `REVERSE_PROXY_LOG_BUFFER_LENGTH`: in-memory structured log depth exposed through `/_reverse_proxy_log`. Default: `500`
+- `REVERSE_PROXY_HOSTS_API_URL`: public URL whose hostname receives the hosts management API. Disabled when empty.
+- `REVERSE_PROXY_HOSTS_API_KEY`: bearer token for the hosts management API. Disabled when empty.
 - `REVERSE_PROXY_ACME_ENABLED`: explicitly enable or disable automatic Let's Encrypt management. Default: enabled when `REVERSE_PROXY_ACME_EMAIL` is set, otherwise disabled.
 - `REVERSE_PROXY_ACME_EMAIL`: contact email used when creating or reusing the Let's Encrypt ACME account.
 - `REVERSE_PROXY_ACME_TERMS_OF_SERVICE_AGREED`: whether ACME account registration should agree to the CA terms. Default: `true`
@@ -143,7 +217,7 @@ docker run -d \
 	-p 80:80 \
 	-p 443:443 \
 	--env-file ./.env \
-	-v /opt/reverse-proxy/hosts.json:/app/hosts.json:ro \
+	-v /opt/reverse-proxy/hosts.json:/app/hosts.json:rw \
 	-v /opt/reverse-proxy/ssl:/app/ssl:ro \
 	-v /opt/reverse-proxy/acme-data:/app/acme-data \
 	gsbelarus/reverse-proxy

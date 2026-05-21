@@ -21,26 +21,7 @@ const writeBadRequestResponse = (res) => {
   res.end('Bad Request');
 };
 
-const createHttpRedirectHandler = ({ challengeStore, hosts, logStore }) => (req, res) => {
-  const challenge = challengeStore?.resolveRequest(req.headers.host, req.url);
-
-  if (challenge) {
-    logStore?.append({
-      timestamp: new Date().toISOString(),
-      type: 'acme',
-      event: 'http_challenge_served',
-      domain: challenge.identifier,
-      token: challenge.token
-    });
-
-    res.writeHead(200, {
-      'Cache-Control': 'no-store',
-      'Content-Type': 'text/plain; charset=utf-8'
-    });
-    res.end(challenge.keyAuthorization);
-    return;
-  }
-
+const continueHttpRedirect = ({ hosts, logStore, req, res }) => {
   if (isAcmeChallengeRequest(req.url)) {
     logStore?.append({
       timestamp: new Date().toISOString(),
@@ -75,6 +56,48 @@ const createHttpRedirectHandler = ({ challengeStore, hosts, logStore }) => (req,
   const httpsUrl = `https://${resolution.normalizedHost}${toRedirectPath(req.url)}`;
   res.writeHead(301, { Location: httpsUrl });
   res.end();
+};
+
+const createHttpRedirectHandler = ({ challengeStore, hosts, logStore, hostsApiHandler = null }) => (
+  req,
+  res
+) => {
+  const challenge = challengeStore?.resolveRequest(req.headers.host, req.url);
+
+  if (challenge) {
+    logStore?.append({
+      timestamp: new Date().toISOString(),
+      type: 'acme',
+      event: 'http_challenge_served',
+      domain: challenge.identifier,
+      token: challenge.token
+    });
+
+    res.writeHead(200, {
+      'Cache-Control': 'no-store',
+      'Content-Type': 'text/plain; charset=utf-8'
+    });
+    res.end(challenge.keyAuthorization);
+    return;
+  }
+
+  if (hostsApiHandler) {
+    void Promise.resolve()
+      .then(() => hostsApiHandler(req, res))
+      .then((handled) => {
+        if (!handled) {
+          continueHttpRedirect({ hosts, logStore, req, res });
+        }
+      })
+      .catch(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          continueHttpRedirect({ hosts, logStore, req, res });
+        }
+      });
+    return;
+  }
+
+  continueHttpRedirect({ hosts, logStore, req, res });
 };
 
 module.exports = {

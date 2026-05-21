@@ -36,6 +36,8 @@ const parseBoolean = (value, fallback) => {
 const getRuntimeConfig = (env = process.env) => {
   const acmeEmail = String(env.REVERSE_PROXY_ACME_EMAIL ?? '').trim();
   const acmeEnabled = parseBoolean(env.REVERSE_PROXY_ACME_ENABLED, Boolean(acmeEmail));
+  const hostsApiAdminHost = parseHostsApiUrl(env.REVERSE_PROXY_HOSTS_API_URL);
+  const hostsApiKey = String(env.REVERSE_PROXY_HOSTS_API_KEY ?? '').trim();
 
   return {
     inboundTimeoutMs: parsePositiveInteger(
@@ -62,6 +64,11 @@ const getRuntimeConfig = (env = process.env) => {
       env.REVERSE_PROXY_LOG_BUFFER_LENGTH,
       DEFAULT_LOG_BUFFER_LENGTH
     ),
+    hostsApi: {
+      enabled: Boolean(hostsApiAdminHost && hostsApiKey),
+      adminHost: hostsApiAdminHost,
+      apiKey: hostsApiKey
+    },
     acme: {
       enabled: acmeEnabled && Boolean(acmeEmail),
       email: acmeEmail,
@@ -124,6 +131,21 @@ const normalizeHost = (hostHeader = '') => {
   return lowerCaseHost;
 };
 
+const parseHostsApiUrl = (value) => {
+  const trimmed = String(value ?? '').trim();
+
+  if (!trimmed) {
+    return '';
+  }
+
+  try {
+    const url = trimmed.includes('://') ? new URL(trimmed) : new URL(`https://${trimmed}`);
+    return normalizeHost(url.hostname);
+  } catch {
+    return normalizeHost(trimmed);
+  }
+};
+
 const getHostMap = (hostMap = {}) => {
   if (typeof hostMap === 'function') {
     const providedHostMap = hostMap();
@@ -148,5 +170,6 @@ module.exports = {
   getHostMap,
   getRuntimeConfig,
   normalizeHost,
+  parseHostsApiUrl,
   resolveHostMapping
 };

@@ -171,6 +171,173 @@ const loadHostsConfig = ({
   return Object.freeze(normalizedHosts);
 };
 
+const readHostsFileRaw = ({
+  filePath,
+  fsModule = fs
+} = {}) => {
+  let rawHostsConfig;
+
+  try {
+    rawHostsConfig = fsModule.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    throw new Error(`Failed to read hosts config at ${filePath}: ${error.message}`);
+  }
+
+  let parsedHostsConfig;
+
+  try {
+    parsedHostsConfig = JSON.parse(rawHostsConfig);
+  } catch (error) {
+    throw new Error(`Failed to parse hosts config at ${filePath}: ${error.message}`);
+  }
+
+  if (!parsedHostsConfig || typeof parsedHostsConfig !== 'object' || Array.isArray(parsedHostsConfig)) {
+    throw new Error(`Hosts config at ${filePath} must be a JSON object keyed by hostname`);
+  }
+
+  return parsedHostsConfig;
+};
+
+const targetToWritableJson = (target) => {
+  const json = {
+    host: target.host,
+    port: target.port,
+    mode: target.mode
+  };
+
+  if (target.protocol !== undefined) {
+    json.protocol = target.protocol;
+  }
+
+  if (target.upstreamHost !== undefined) {
+    json.upstreamHost = target.upstreamHost;
+  }
+
+  if (target.connectTimeoutMs !== undefined) {
+    json.connectTimeoutMs = target.connectTimeoutMs;
+  }
+
+  if (target.upstreamTimeoutMs !== undefined) {
+    json.upstreamTimeoutMs = target.upstreamTimeoutMs;
+  }
+
+  return json;
+};
+
+const writeHostsFileRaw = ({
+  filePath,
+  data,
+  fsModule = fs
+} = {}) => {
+  const directoryPath = path.dirname(filePath);
+  const tempFilePath = `${filePath}.tmp`;
+  const payload = `${JSON.stringify(data, null, 2)}\n`;
+
+  fsModule.mkdirSync(directoryPath, { recursive: true });
+  fsModule.writeFileSync(tempFilePath, payload, 'utf8');
+
+  try {
+    fsModule.renameSync(tempFilePath, filePath);
+  } catch (error) {
+    if (error.code !== 'EBUSY' && error.code !== 'EPERM') {
+      throw error;
+    }
+
+    // Bind mounts on Docker Desktop (Windows) can reject rename while the file is watched.
+    fsModule.writeFileSync(filePath, payload, 'utf8');
+
+    try {
+      fsModule.unlinkSync(tempFilePath);
+    } catch {
+      // Best-effort cleanup of the temp file.
+    }
+  }
+};
+
+const validateHostsFileObject = (parsedHostsConfig, filePath) => {
+  if (!parsedHostsConfig || typeof parsedHostsConfig !== 'object' || Array.isArray(parsedHostsConfig)) {
+    throw new Error(`Hosts config at ${filePath} must be a JSON object keyed by hostname`);
+  }
+
+  const normalizedHosts = {};
+
+  for (const [hostname, target] of Object.entries(parsedHostsConfig)) {
+    if (RESERVED_TOP_LEVEL_KEYS.has(hostname)) {
+      continue;
+    }
+
+    const normalizedHost = validateHostName(hostname);
+
+    if (normalizedHosts[normalizedHost]) {
+      throw new Error(`Duplicate host entry for ${normalizedHost}`);
+    }
+
+    normalizedHosts[normalizedHost] = normalizeHostTarget(normalizedHost, target);
+  }
+
+  return normalizedHosts;
+};
+
+const addHostEntry = ({
+  filePath,
+  hostname,
+  target,
+  fsModule = fs
+} = {}) => {
+  const normalizedHost = validateHostName(normalizeHost(hostname));
+
+  if (RESERVED_TOP_LEVEL_KEYS.has(normalizedHost)) {
+    const error = new Error(`Host name is reserved: ${normalizedHost}`);
+    error.code = 'HOST_NAME_RESERVED';
+    throw error;
+  }
+
+  const rawConfig = readHostsFileRaw({ filePath, fsModule });
+
+  if (rawConfig[normalizedHost] !== undefined) {
+    const error = new Error(`Host entry already exists for ${normalizedHost}`);
+    error.code = 'HOST_ENTRY_EXISTS';
+    throw error;
+  }
+
+  const normalizedTarget = normalizeHostTarget(normalizedHost, target);
+  const nextConfig = {
+    ...rawConfig,
+    [normalizedHost]: targetToWritableJson(normalizedTarget)
+  };
+
+  validateHostsFileObject(nextConfig, filePath);
+  writeHostsFileRaw({ filePath, data: nextConfig, fsModule });
+
+  return {
+    hostname: normalizedHost,
+    target: normalizedTarget
+  };
+};
+
+const removeHostEntry = ({
+  filePath,
+  hostname,
+  fsModule = fs
+} = {}) => {
+  const normalizedHost = validateHostName(normalizeHost(hostname));
+  const rawConfig = readHostsFileRaw({ filePath, fsModule });
+
+  if (RESERVED_TOP_LEVEL_KEYS.has(normalizedHost) || rawConfig[normalizedHost] === undefined) {
+    const error = new Error(`Host entry not found for ${normalizedHost}`);
+    error.code = 'HOST_ENTRY_NOT_FOUND';
+    throw error;
+  }
+
+  const nextConfig = { ...rawConfig };
+  delete nextConfig[normalizedHost];
+
+  validateHostsFileObject(nextConfig, filePath);
+  writeHostsFileRaw({ filePath, data: nextConfig, fsModule });
+
+  return { hostname: normalizedHost };
+};
+
 const createHostsStore = ({
   baseDir = process.cwd(),
   hostsPath = DEFAULT_HOSTS_CONFIG_PATH,
@@ -320,6 +487,10 @@ const createHostsStore = ({
 
 module.exports = {
   DEFAULT_HOSTS_CONFIG_PATH,
+  addHostEntry,
   createHostsStore,
-  loadHostsConfig
+  loadHostsConfig,
+  readHostsFileRaw,
+  removeHostEntry,
+  writeHostsFileRaw
 };
