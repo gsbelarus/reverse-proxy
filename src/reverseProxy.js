@@ -1000,20 +1000,18 @@ const createUpgradeProxyHandler = ({
   socketFactory = defaultUpgradeSocketFactory
 }) => {
   return (req, socket, head) => {
-    if (
-      hostsApiAdminHost &&
-      resolveHostMapping(req.headers?.host, {}).normalizedHost === hostsApiAdminHost
-    ) {
-      const result = classifyProxyError(
-        createProxyError('REVERSE_PROXY_NOT_FOUND', 'WebSocket upgrades are not supported on the hosts API domain')
-      );
-      writeUpgradeErrorResponse(socket, result);
-      return;
-    }
-
     tracker.recordRequest();
     const resolution = resolveHostMapping(req.headers?.host, hosts);
     const ctx = createRequestContext({ req, resolution, config, kind: 'upgrade' });
+
+    if (hostsApiAdminHost && ctx.routeHost === hostsApiAdminHost) {
+      const result = classifyProxyError(
+        createProxyError('REVERSE_PROXY_NOT_FOUND', 'WebSocket upgrades are not supported on the hosts API domain')
+      );
+      writeUpgradeErrorResponse(socket, result, ctx.requestId);
+      logStore.append(createLogEntry(ctx, result, tracker.snapshot()));
+      return;
+    }
 
     if (!ctx.target) {
       const result = classifyProxyError(

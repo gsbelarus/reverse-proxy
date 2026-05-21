@@ -108,7 +108,8 @@ const createHostsApiHandler = ({
   apiKey,
   getFilePath,
   fsModule,
-  logStore
+  logStore,
+  onHostsChanged
 }) => {
   const normalizedAdminHost = normalizeHost(adminHost);
 
@@ -206,6 +207,9 @@ const createHostsApiHandler = ({
           });
 
           appendLog('hosts_api_add', { hostname: result.hostname });
+          if (typeof onHostsChanged === 'function') {
+            onHostsChanged();
+          }
           sendJson(res, 201, {
             hostname: result.hostname,
             target: result.target
@@ -213,6 +217,11 @@ const createHostsApiHandler = ({
         } catch (error) {
           if (error.code === 'HOST_ENTRY_EXISTS') {
             sendJson(res, 409, { error: error.message });
+            return true;
+          }
+
+          if (error.code === 'HOST_NAME_RESERVED') {
+            sendJson(res, 400, { error: error.message });
             return true;
           }
 
@@ -231,6 +240,9 @@ const createHostsApiHandler = ({
           });
 
           appendLog('hosts_api_delete', { hostname: result.hostname });
+          if (typeof onHostsChanged === 'function') {
+            onHostsChanged();
+          }
           sendJson(res, 200, { hostname: result.hostname, deleted: true });
         } catch (error) {
           if (error.code === 'HOST_ENTRY_NOT_FOUND') {

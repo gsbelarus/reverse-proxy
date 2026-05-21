@@ -1,11 +1,5 @@
 {
   "$schema": "./hosts.schema.json",
-  "proxy.domain.com": {
-    "host": "localhost",
-    "port": 1,
-    "protocol": "http:",
-    "mode": "http-proxy"
-  },
   "chatgpt-proxy.gdmn.app": {
     "host": "localhost",
     "port": 3002,

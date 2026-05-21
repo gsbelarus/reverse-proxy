@@ -29,14 +29,8 @@ const challengeStore = createAcmeChallengeStore();
 const hostsStore = createHostsStore({
   baseDir: process.cwd()
 });
-const hostsApiHandler = config.hostsApi.enabled
-  ? createHostsApiHandler({
-    adminHost: config.hostsApi.adminHost,
-    apiKey: config.hostsApi.apiKey,
-    getFilePath: () => hostsStore.getFilePath(),
-    logStore
-  })
-  : null;
+
+let hostsApiHandler = null;
 
 let initialHostsSnapshot;
 
@@ -125,6 +119,31 @@ hostsStore.watch({
     });
   }
 });
+
+const notifyHostsChanged = () => {
+  try {
+    const snapshot = hostsStore.reload();
+    void handleHostsReload(snapshot);
+  } catch (error) {
+    logStore.append({
+      timestamp: new Date().toISOString(),
+      type: 'config',
+      event: 'hosts_config_reload_failed',
+      filePath: hostsStore.getFilePath(),
+      message: error.message
+    });
+  }
+};
+
+if (config.hostsApi.enabled) {
+  hostsApiHandler = createHostsApiHandler({
+    adminHost: config.hostsApi.adminHost,
+    apiKey: config.hostsApi.apiKey,
+    getFilePath: () => hostsStore.getFilePath(),
+    logStore,
+    onHostsChanged: notifyHostsChanged
+  });
+}
 
 const sslOptions = {
   SNICallback: (servername, cb) => {

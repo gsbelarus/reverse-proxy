@@ -181,7 +181,8 @@ const createProxyFixture = ({
   hosts,
   config = createConfig(),
   clientFactory,
-  socketFactory
+  socketFactory,
+  hostsApiAdminHost = ''
 }) => {
   const tracker = createRequestTracker({
     maxParallelRequests: config.maxParallelRequests
@@ -199,6 +200,7 @@ const createProxyFixture = ({
     config,
     tracker,
     logStore,
+    hostsApiAdminHost,
     ...(socketFactory ? { socketFactory } : {})
   });
   const server = http.createServer(handler);
@@ -548,6 +550,40 @@ test('hosts config add and remove entries on disk', (t) => {
   });
 });
 
+test('hosts config add rejects reserved host names', (t) => {
+  const tempDir = createTempDir();
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  writeHostsConfigFile(tempDir, {
+    $schema: './hosts.schema.json',
+    'api.example.com': {
+      host: '127.0.0.1',
+      port: 3001,
+      protocol: 'http:',
+      mode: 'http-proxy'
+    }
+  });
+
+  const filePath = path.join(tempDir, 'hosts.json');
+
+  assert.throws(
+    () =>
+      addHostEntry({
+        filePath,
+        hostname: '$schema',
+        target: {
+          host: '127.0.0.1',
+          port: 3002,
+          protocol: 'http:',
+          mode: 'http-proxy'
+        }
+      }),
+    (error) => error.code === 'HOST_NAME_RESERVED'
+  );
+
+  assert.equal(readHostsFileRaw({ filePath }).$schema, './hosts.schema.json');
+});
+
 test('hosts config add rejects duplicate host entries', (t) => {
   const tempDir = createTempDir();
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -594,11 +630,15 @@ test('hosts API serves management routes only on the configured admin host', asy
 
   const filePath = path.join(tempDir, 'hosts.json');
   const apiKey = 'test-hosts-api-key';
+  let hostsChangedCount = 0;
   const handler = createHostsApiHandler({
     adminHost: 'proxy.mydomain.com',
     apiKey,
     getFilePath: () => filePath,
-    logStore: createLogStore({ maxEntries: 20 })
+    logStore: createLogStore({ maxEntries: 20 }),
+    onHostsChanged: () => {
+      hostsChangedCount += 1;
+    }
   });
 
   const server = http.createServer((req, res) => {
@@ -737,6 +777,7 @@ test('hosts API serves management routes only on the configured admin host', asy
 
   assert.equal(removed.statusCode, 200);
   assert.equal(readHostsFileRaw({ filePath })['new.example.com'], undefined);
+  assert.equal(hostsChangedCount, 2);
 });
 
 test('host resolution strips www prefix and port', () => {
@@ -1969,6 +2010,52 @@ test('http requests reject tls-passthrough targets as unsupported', async (t) =>
   assert.equal(response.statusCode, 502);
   assert.equal(body.error.type, 'unsupported_target');
   assert.equal(body.error.code, 'REVERSE_PROXY_UNSUPPORTED_TARGET');
+});
+
+test('upgrade requests reject hosts API admin domain with request id and logging', async (t) => {
+  const fixture = createProxyFixture({
+    hostsApiAdminHost: 'proxy.mydomain.com',
+    hosts: {
+      'proxy.mydomain.com': {
+        host: '127.0.0.1',
+        port: 3001,
+        protocol: 'http:',
+        mode: 'http-proxy'
+      }
+    }
+  });
+
+  const proxyPort = await listen(fixture.server);
+  t.after(() => closeServer(fixture.server));
+
+  const rawResponse = await new Promise((resolve, reject) => {
+    const client = net.connect({ host: '127.0.0.1', port: proxyPort }, () => {
+      client.write(
+        'GET /api/hosts HTTP/1.1\r\nHost: proxy.mydomain.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
+      );
+    });
+
+    let data = '';
+    client.setEncoding('utf8');
+    client.on('data', (chunk) => {
+      data += chunk;
+    });
+    client.on('end', () => resolve(data));
+    client.on('error', reject);
+  });
+
+  assert.match(rawResponse, /404 Not Found/);
+  assert.doesNotMatch(rawResponse, /x-request-id: undefined/);
+  assert.match(rawResponse, /x-request-id: [0-9a-f-]{36}/i);
+
+  const body = JSON.parse(rawResponse.slice(rawResponse.indexOf('{')));
+  const entry = fixture.logStore.snapshot(fixture.tracker.snapshot()).entries[0];
+
+  assert.equal(body.requestId, entry.edgeRequestId);
+  assert.equal(entry.kind, 'upgrade');
+  assert.equal(entry.routeHost, 'proxy.mydomain.com');
+  assert.equal(entry.resultCategory, 'not_found');
+  assert.equal(fixture.tracker.snapshot().totalRequests, 1);
 });
 
 test('upgrade requests reject tls-passthrough targets as unsupported', async (t) => {

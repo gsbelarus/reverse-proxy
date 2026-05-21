@@ -285,9 +285,16 @@ const addHostEntry = ({
   fsModule = fs
 } = {}) => {
   const normalizedHost = validateHostName(normalizeHost(hostname));
+
+  if (RESERVED_TOP_LEVEL_KEYS.has(normalizedHost)) {
+    const error = new Error(`Host name is reserved: ${normalizedHost}`);
+    error.code = 'HOST_NAME_RESERVED';
+    throw error;
+  }
+
   const rawConfig = readHostsFileRaw({ filePath, fsModule });
 
-  if (!RESERVED_TOP_LEVEL_KEYS.has(normalizedHost) && rawConfig[normalizedHost] !== undefined) {
+  if (rawConfig[normalizedHost] !== undefined) {
     const error = new Error(`Host entry already exists for ${normalizedHost}`);
     error.code = 'HOST_ENTRY_EXISTS';
     throw error;

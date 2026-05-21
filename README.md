@@ -88,6 +88,19 @@ When both `REVERSE_PROXY_HOSTS_API_URL` and `REVERSE_PROXY_HOSTS_API_KEY` are se
 - `REVERSE_PROXY_HOSTS_API_URL`: public URL such as `https://proxy.mydomain.com`; only the hostname is used.
 - `REVERSE_PROXY_HOSTS_API_KEY`: shared secret sent as `Authorization: Bearer <key>` or `X-API-Key: <key>`.
 
+The repository `hosts.json` does not ship with a placeholder admin route. To use the API, add a host entry whose key matches the hostname from `REVERSE_PROXY_HOSTS_API_URL` (for example `proxy.mydomain.com` when the URL is `https://proxy.mydomain.com`). Use a normal `http-proxy` target object. Requests under `/api/hosts` are answered by the management API before any upstream proxying runs, so for API-only use of that hostname the `port` and `host` fields are not consulted — pick any values that satisfy the schema (they are still required keys). Do not use the admin hostname for ordinary application traffic: any other path on that host would be proxied using the configured `host` and `port`. You still need TLS for that hostname on port `443` (manual files under `ssl/<domain>/` or ACME once the host is listed in `hosts.json`).
+
+Example admin entry in `hosts.json` (replace the hostname with yours; `port` is arbitrary here):
+
+```json
+"proxy.mydomain.com": {
+  "host": "localhost",
+  "port": 1,
+  "protocol": "http:",
+  "mode": "http-proxy"
+}
+```
+
 Endpoints:
 
 - `GET /api/hosts` — read the current `hosts.json` contents from disk
@@ -136,9 +149,9 @@ The same endpoints are also available over HTTP on port `80` for the admin hostn
 
 Response codes: `200` / `201` on success, `400` validation error, `401` missing or invalid key, `404` host not found on delete, `409` host already exists on add, `405` unsupported method, `413` request body too large.
 
-Successful writes update `hosts.json` on disk and are picked up by the existing file watcher. In Docker, mount `hosts.json` read-write (`:rw`), not `:ro`.
+Successful writes update `hosts.json` on disk, reload routing immediately, and trigger a Let's Encrypt sync for new TLS-terminated hostnames (the same work that happens after a container restart). A file watcher remains as a backup when the file changes outside the API. In Docker, mount `hosts.json` read-write (`:rw`), not `:ro`.
 
-The admin hostname still needs a valid TLS certificate on port `443` (manual files under `ssl/<domain>/` or ACME after the domain is present in `hosts.json` as an `http-proxy` route). The API handler runs before normal proxy routing, so the admin domain does not need a working upstream target for HTTPS API calls.
+The admin hostname still needs a valid TLS certificate on port `443` (manual files under `ssl/<domain>/` or ACME after the domain is present in `hosts.json` as an `http-proxy` route).
 
 ## Reliability Controls
 
