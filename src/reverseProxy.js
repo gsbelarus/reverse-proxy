@@ -941,11 +941,25 @@ const createProxyRequestHandler = ({
 
   return (req, res) => {
     if (hostsApiHandler) {
-      void Promise.resolve(hostsApiHandler(req, res)).then((handled) => {
-        if (!handled) {
-          handleRequest(req, res);
-        }
-      });
+      void Promise.resolve()
+        .then(() => hostsApiHandler(req, res))
+        .then((handled) => {
+          if (!handled) {
+            handleRequest(req, res);
+          }
+        })
+        .catch((error) => {
+          console.error('hostsApiHandler failed', error);
+
+          if (!res.headersSent && !res.writableEnded) {
+            handleRequest(req, res);
+            return;
+          }
+
+          if (!res.writableEnded) {
+            res.destroy(error);
+          }
+        });
       return;
     }
 
