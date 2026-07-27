@@ -1,6 +1,14 @@
 const DEFAULT_INBOUND_TIMEOUT_MS = 900_000;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 900_000;
-const DEFAULT_CHATGPT_PROXY_TIMEOUT_MS = 930_000;
+// Must stay strictly above the chatgpt-proxy's own `server.headersTimeout`
+// (its inbound socket cap + 50s; 985_000 at that service's defaults). The edge
+// answering first replaces that proxy's classified 504 — carrying the resolved
+// upstream window, the timeout source, and which timer fired — with this
+// service's generic gateway error, and makes its OPENAI_PROXY_SOCKET_TIMEOUT
+// path unreachable. That value is not derived from here, so it is a documented
+// floor rather than an enforced one: read `timeouts` from the upstream
+// service's `proxy.server.started` log before lowering this.
+const DEFAULT_CHATGPT_PROXY_TIMEOUT_MS = 1_020_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_PARALLEL_REQUESTS = 256;
 const DEFAULT_LOG_BUFFER_LENGTH = 500;

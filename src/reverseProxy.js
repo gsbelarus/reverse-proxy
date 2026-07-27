@@ -7,7 +7,6 @@ const { randomUUID } = require('crypto');
 
 const { resolveHostMapping } = require('./config');
 
-const CHATGPT_PROXY_HOST = 'chatgpt-proxy.gdmn.app';
 const EDGE_REQUEST_ID_HEADER = 'x-request-id';
 const CLIENT_REQUEST_ID_HEADER = 'x-client-request-id';
 const UPSTREAM_REQUEST_ID_HEADER = 'x-upstream-request-id';
@@ -533,10 +532,10 @@ const writeUpgradeErrorResponse = (socket, classification, requestId) => {
   socket.end(response);
 };
 
-const resolveTimeouts = (target, routeHost, config) => {
+const resolveTimeouts = (target, config) => {
   const chatgptProxyTimeoutOverrideUsed =
     Boolean(target) &&
-    routeHost === CHATGPT_PROXY_HOST &&
+    target?.chatgptProxy === true &&
     target?.upstreamTimeoutMs === undefined;
 
   return {
@@ -571,7 +570,7 @@ const createRequestContext = ({ req, resolution, config, kind }) => {
       : null,
     forwardedProto: req.socket?.encrypted ? 'https' : 'http',
     startTimeMs: Date.now(),
-    timeouts: resolveTimeouts(resolution.target, resolution.normalizedHost, config)
+    timeouts: resolveTimeouts(resolution.target, config)
   };
 };
 

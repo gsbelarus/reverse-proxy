@@ -55,6 +55,10 @@
           "minLength": 1,
           "description": "Optional hostname used for the upstream Host header and HTTPS SNI when proxying through a different connect address."
         },
+        "chatgptProxy": {
+          "type": "boolean",
+          "description": "Marks an http-proxy route as the ChatGPT proxy so it uses the REVERSE_PROXY_CHATGPT_PROXY_TIMEOUT_MS idle timeout budget when upstreamTimeoutMs is not set."
+        },
         "connectTimeoutMs": {
           "type": "integer",
           "minimum": 1,

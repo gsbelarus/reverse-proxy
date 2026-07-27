@@ -39,6 +39,7 @@ The proxy does not hardcode its public host list anymore. It loads routes from `
 - `upstreamHost` is optional for `http-proxy` targets. When set, the proxy sends that hostname as the upstream `Host` header and, for `protocol: "https:"`, as the upstream TLS SNI name.
 - `ws:` and `wss:` are not config values. WebSocket upgrades still use `mode: "http-proxy"`; `protocol: "http:"` means plain WebSocket to the upstream, while `protocol: "https:"` means TLS-secured WebSocket to the upstream.
 - `tls-passthrough` targets are routed as raw TLS on port `443` and are excluded from TLS termination and ACME issuance.
+- `chatgptProxy` is an optional boolean for `http-proxy` targets. When `true`, the route uses the ChatGPT-proxy idle timeout budget (`REVERSE_PROXY_CHATGPT_PROXY_TIMEOUT_MS`, default `1020000`) instead of the general upstream timeout, unless the route defines its own `upstreamTimeoutMs`. This lets any DNS name serve as the ChatGPT proxy; nothing is keyed to a hardcoded hostname.
 - Optional per-target overrides: `connectTimeoutMs`, `upstreamTimeoutMs`.
 
 Example `hosts.json`:
@@ -50,7 +51,8 @@ Example `hosts.json`:
 		"host": "localhost",
 		"port": 3002,
 		"protocol": "http:",
-		"mode": "http-proxy"
+		"mode": "http-proxy",
+		"chatgptProxy": true
 	},
 	"alemaro.team": {
 		"host": "localhost",
@@ -158,7 +160,7 @@ The admin hostname still needs a valid TLS certificate on port `443` (manual fil
 The reverse proxy now applies explicit lifecycle controls to proxied HTTP requests, HTTP upgrade traffic, and TURN/TLS passthrough tunnels:
 
 - Explicit upstream response timeout with `REVERSE_PROXY_UPSTREAM_TIMEOUT_MS`
-- Host-specific upstream timeout budget for `chatgpt-proxy.gdmn.app` with `REVERSE_PROXY_CHATGPT_PROXY_TIMEOUT_MS`
+- Host-specific upstream timeout budget for routes flagged with `chatgptProxy: true` in `hosts.json` via `REVERSE_PROXY_CHATGPT_PROXY_TIMEOUT_MS`
 - Explicit upstream connect timeout with `REVERSE_PROXY_CONNECT_TIMEOUT_MS`
 - Bounded in-process concurrency with `REVERSE_PROXY_MAX_PARALLEL_REQUESTS`
 - Structured request logging with request IDs and lifecycle outcome data via `/_reverse_proxy_log`
@@ -170,7 +172,9 @@ The reverse proxy now applies explicit lifecycle controls to proxied HTTP reques
 ### Environment Variables
 
 - `REVERSE_PROXY_UPSTREAM_TIMEOUT_MS`: idle timeout for proxied upstream requests and upgrade sockets. Default: `900000`
-- `REVERSE_PROXY_CHATGPT_PROXY_TIMEOUT_MS`: host-specific idle timeout for `chatgpt-proxy.gdmn.app` when that route does not define its own `upstreamTimeoutMs`. Default: `930000`
+- `REVERSE_PROXY_CHATGPT_PROXY_TIMEOUT_MS`: idle timeout for routes marked `chatgptProxy: true` in `hosts.json` when the route does not define its own `upstreamTimeoutMs`. Default: `1020000`
+
+  This must stay strictly **above** the ChatGPT proxy's own `server.headersTimeout` (its inbound socket cap plus 50s; `985000` at that service's defaults). A timeout ladder only works if each layer is more patient than the one it wraps, and this edge is the outermost layer. Set it too low and the edge answers first with the generic gateway error below, discarding the diagnostics that service reports on its own `504` — the resolved upstream window, where that window came from, and which timer fired — and making its socket-timeout classification unreachable. That value is not derived from here, so treat this as a documented floor: read `timeouts` from the upstream service's `proxy.server.started` log before lowering it.
 - `REVERSE_PROXY_CONNECT_TIMEOUT_MS`: timeout while connecting to an upstream target. Default: `10000`
 - `REVERSE_PROXY_MAX_PARALLEL_REQUESTS`: maximum concurrent proxied HTTP requests, upgrade tunnels, or TURN/TLS passthrough tunnels before the relevant path rejects or closes new work. Default: `256`
 - `REVERSE_PROXY_INBOUND_TIMEOUT_MS`: inbound server timeout for client connections. Default: `900000`
@@ -301,4 +305,4 @@ Important constraint: SNI is required to distinguish TURN/TLS traffic from regul
 - recent sanitized request lifecycle entries with `edgeRequestId`, `clientRequestId`, `upstreamRequestId`, route data, duration, `resultCategory`, `statusCode`, `proxyStatusCode`, `upstreamStatusCode`, and per-request timeout values
 - passthrough tunnel concurrency and TLS tunnel lifecycle entries for TURN/TLS traffic
 
-For `chatgpt-proxy.gdmn.app`, each request log entry includes the effective `connectTimeoutMs`, `upstreamTimeoutMs`, `inboundTimeoutMs`, and `chatgptProxyTimeoutOverrideUsed` flag so timeout incidents show the exact budget that was applied.
+For routes marked `chatgptProxy: true`, each request log entry includes the effective `connectTimeoutMs`, `upstreamTimeoutMs`, `inboundTimeoutMs`, and `chatgptProxyTimeoutOverrideUsed` flag so timeout incidents show the exact budget that was applied.

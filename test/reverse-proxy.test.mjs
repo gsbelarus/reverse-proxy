@@ -354,7 +354,8 @@ const CHATGPT_PROXY_HOST_MAP = {
     host: 'localhost',
     port: 3002,
     protocol: 'http:',
-    mode: 'http-proxy'
+    mode: 'http-proxy',
+    chatgptProxy: true
   }
 };
 
@@ -789,7 +790,7 @@ test('host resolution strips www prefix and port', () => {
   assert.deepEqual(resolution.target, { host: 'localhost', port: 3002 });
 });
 
-test('chatgpt-proxy defaults to a 930000 ms upstream timeout budget', () => {
+test('chatgpt-proxy defaults to a 1020000 ms upstream timeout budget', () => {
   const config = getRuntimeConfig({});
   const resolution = resolveHostMapping('chatgpt-proxy.gdmn.app', CHATGPT_PROXY_HOST_MAP);
   const ctx = createRequestContext({
@@ -803,8 +804,8 @@ test('chatgpt-proxy defaults to a 930000 ms upstream timeout budget', () => {
     kind: 'http'
   });
 
-  assert.equal(config.chatgptProxyTimeoutMs, 930_000);
-  assert.equal(ctx.timeouts.upstreamTimeoutMs, 930_000);
+  assert.equal(config.chatgptProxyTimeoutMs, 1_020_000);
+  assert.equal(ctx.timeouts.upstreamTimeoutMs, 1_020_000);
 });
 
 test('chatgpt-proxy honors REVERSE_PROXY_CHATGPT_PROXY_TIMEOUT_MS override', () => {
@@ -825,6 +826,101 @@ test('chatgpt-proxy honors REVERSE_PROXY_CHATGPT_PROXY_TIMEOUT_MS override', () 
 
   assert.equal(config.chatgptProxyTimeoutMs, 945_000);
   assert.equal(ctx.timeouts.upstreamTimeoutMs, 945_000);
+});
+
+test('chatgptProxy flag applies the chatgpt timeout budget to arbitrary host names', () => {
+  const config = getRuntimeConfig({});
+  const resolution = resolveHostMapping('llm-gateway.example.com', {
+    'llm-gateway.example.com': {
+      host: 'localhost',
+      port: 3002,
+      protocol: 'http:',
+      mode: 'http-proxy',
+      chatgptProxy: true
+    }
+  });
+  const ctx = createRequestContext({
+    req: {
+      method: 'GET',
+      url: '/v1/chat/completions',
+      socket: { encrypted: true }
+    },
+    resolution,
+    config,
+    kind: 'http'
+  });
+
+  assert.equal(ctx.timeouts.upstreamTimeoutMs, 1_020_000);
+  assert.equal(ctx.timeouts.chatgptProxyTimeoutOverrideUsed, true);
+});
+
+test('hosts without the chatgptProxy flag use the default upstream timeout budget', () => {
+  const config = getRuntimeConfig({});
+  const resolution = resolveHostMapping('chatgpt-proxy.gdmn.app', {
+    'chatgpt-proxy.gdmn.app': {
+      host: 'localhost',
+      port: 3002,
+      protocol: 'http:',
+      mode: 'http-proxy'
+    }
+  });
+  const ctx = createRequestContext({
+    req: {
+      method: 'GET',
+      url: '/v1/chat/completions',
+      socket: { encrypted: true }
+    },
+    resolution,
+    config,
+    kind: 'http'
+  });
+
+  assert.equal(ctx.timeouts.upstreamTimeoutMs, config.upstreamTimeoutMs);
+  assert.equal(ctx.timeouts.chatgptProxyTimeoutOverrideUsed, false);
+});
+
+test('hosts config validates the chatgptProxy flag', (t) => {
+  const tempDir = createTempDir();
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  writeHostsConfigFile(tempDir, {
+    'llm-gateway.example.com': {
+      host: 'localhost',
+      port: 3002,
+      protocol: 'http:',
+      chatgptProxy: true
+    }
+  });
+
+  const hosts = loadHostsConfig({ baseDir: tempDir });
+  assert.equal(hosts['llm-gateway.example.com'].chatgptProxy, true);
+
+  writeHostsConfigFile(tempDir, {
+    'llm-gateway.example.com': {
+      host: 'localhost',
+      port: 3002,
+      chatgptProxy: 'yes'
+    }
+  });
+
+  assert.throws(
+    () => loadHostsConfig({ baseDir: tempDir }),
+    /chatgptProxy for llm-gateway\.example\.com must be a boolean/
+  );
+
+  writeHostsConfigFile(tempDir, {
+    'turn.example.com': {
+      host: 'localhost',
+      port: 5349,
+      mode: 'tls-passthrough',
+      chatgptProxy: true
+    }
+  });
+
+  assert.throws(
+    () => loadHostsConfig({ baseDir: tempDir }),
+    /chatgptProxy for turn\.example\.com is only supported for http-proxy mode/
+  );
 });
 
 test('chatgpt-proxy raises downstream socket timeout to the effective budget', () => {
@@ -858,8 +954,8 @@ test('chatgpt-proxy raises downstream socket timeout to the effective budget', (
     config
   );
 
-  assert.deepEqual(reqTimeouts, [930_000]);
-  assert.deepEqual(resTimeouts, [930_000]);
+  assert.deepEqual(reqTimeouts, [1_020_000]);
+  assert.deepEqual(resTimeouts, [1_020_000]);
 });
 
 test('certificate chain assembly concatenates PEM blocks without commas', () => {
@@ -1568,7 +1664,8 @@ test('structured logs include request ids and sanitize sensitive query params', 
       'chatgpt-proxy.gdmn.app': {
         host: '127.0.0.1',
         port: upstreamPort,
-        protocol: 'http:'
+        protocol: 'http:',
+        chatgptProxy: true
       }
     }
   });
@@ -1794,7 +1891,8 @@ test('proxy-generated timeout logs include the effective chatgpt timeout budget'
       'chatgpt-proxy.gdmn.app': {
         host: '127.0.0.1',
         port: upstreamPort,
-        protocol: 'http:'
+        protocol: 'http:',
+        chatgptProxy: true
       }
     }
   });
@@ -1845,7 +1943,8 @@ test('reverse proxy log snapshot exposes correlation and timeout fields', async 
       'chatgpt-proxy.gdmn.app': {
         host: '127.0.0.1',
         port: upstreamPort,
-        protocol: 'http:'
+        protocol: 'http:',
+        chatgptProxy: true
       }
     }
   });
@@ -2051,7 +2150,7 @@ test('upgrade requests reject hosts API admin domain with request id and logging
   const body = JSON.parse(rawResponse.slice(rawResponse.indexOf('{')));
   const entry = fixture.logStore.snapshot(fixture.tracker.snapshot()).entries[0];
 
-  assert.equal(body.requestId, entry.edgeRequestId);
+  assert.equal(body.error.requestId, entry.edgeRequestId);
   assert.equal(entry.kind, 'upgrade');
   assert.equal(entry.routeHost, 'proxy.mydomain.com');
   assert.equal(entry.resultCategory, 'not_found');

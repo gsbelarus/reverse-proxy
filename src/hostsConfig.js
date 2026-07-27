@@ -11,6 +11,7 @@ const RESERVED_TOP_LEVEL_KEYS = new Set(['$schema']);
 const SUPPORTED_HOST_MODES = new Set([HTTP_PROXY_MODE, TLS_PASSTHROUGH_MODE]);
 const SUPPORTED_HTTP_PROTOCOLS = new Set(['http:', 'https:']);
 const ALLOWED_TARGET_KEYS = new Set([
+  'chatgptProxy',
   'connectTimeoutMs',
   'host',
   'mode',
@@ -98,8 +99,18 @@ const normalizeHostTarget = (hostname, target) => {
 
       normalizedTarget.upstreamHost = upstreamHost;
     }
+
+    if (target.chatgptProxy !== undefined) {
+      if (typeof target.chatgptProxy !== 'boolean') {
+        throw new Error(`Target chatgptProxy for ${hostname} must be a boolean`);
+      }
+
+      normalizedTarget.chatgptProxy = target.chatgptProxy;
+    }
   } else if (target.upstreamHost !== undefined) {
     throw new Error(`Target upstreamHost for ${hostname} is only supported for http-proxy mode`);
+  } else if (target.chatgptProxy !== undefined) {
+    throw new Error(`Target chatgptProxy for ${hostname} is only supported for http-proxy mode`);
   }
 
   if (target.connectTimeoutMs !== undefined) {
