@@ -4,6 +4,7 @@ const net = require('net');
 const tls = require('tls');
 const { STATUS_CODES } = require('http');
 const { randomUUID } = require('crypto');
+const { writeGatewayErrorPage } = require('./gatewayErrorPage');
 
 const { resolveHostMapping } = require('./config');
 
@@ -503,11 +504,12 @@ const writeJsonResponse = (res, statusCode, body, requestId) => {
   res.end(payload);
 };
 
-const writeProxyErrorResponse = (res, classification, requestId) => {
+const writeProxyErrorResponse = (req, res, classification, requestId) => {
   if (res.headersSent || res.writableEnded || res.destroyed || !classification.respond) {
     return;
   }
 
+  if (writeGatewayErrorPage(req, res, classification.statusCode, requestId)) return;
   writeJsonResponse(res, classification.statusCode, renderErrorBody(classification, requestId), requestId);
 };
 
@@ -754,7 +756,7 @@ const createProxyRequestHandler = ({
       const result = classifyProxyError(
         createProxyError('REVERSE_PROXY_NOT_FOUND', 'Unknown host mapping')
       );
-      writeProxyErrorResponse(res, result, ctx.requestId);
+      writeProxyErrorResponse(req, res, result, ctx.requestId);
       logStore.append(createLogEntry(ctx, result, tracker.snapshot()));
       return;
     }
@@ -766,7 +768,7 @@ const createProxyRequestHandler = ({
           `Resolved host ${ctx.routeHost} does not support HTTP proxying`
         )
       );
-      writeProxyErrorResponse(res, result, ctx.requestId);
+      writeProxyErrorResponse(req, res, result, ctx.requestId);
       logStore.append(createLogEntry(ctx, result, tracker.snapshot()));
       return;
     }
@@ -778,7 +780,7 @@ const createProxyRequestHandler = ({
       const result = classifyProxyError(
         createProxyError('REVERSE_PROXY_OVERLOAD', 'Reverse proxy overloaded')
       );
-      writeProxyErrorResponse(res, result, ctx.requestId);
+      writeProxyErrorResponse(req, res, result, ctx.requestId);
       logStore.append(createLogEntry(ctx, result, tracker.snapshot()));
       return;
     }
@@ -836,7 +838,7 @@ const createProxyRequestHandler = ({
 
       if (result.respond) {
         if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-          writeProxyErrorResponse(res, result, ctx.requestId);
+          writeProxyErrorResponse(req, res, result, ctx.requestId);
         } else if (!res.destroyed) {
           res.destroy(error);
         }
