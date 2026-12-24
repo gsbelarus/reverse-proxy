@@ -19,7 +19,10 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
-      - proxy_network
+      proxy_network:
+        aliases:
+          - developer.naytron.dev
+          - bucket.naytron.dev
 
 networks:
   proxy_network:
