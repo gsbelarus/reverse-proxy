@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="{{language}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}} · {{status}}</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #f9f7f5; --ink: #241f33; --muted: #605967; --line: #d7d1dc;
+      --glow: #e7e0f7; --button: #392960; --on-button: white; --hover: #503978;
+      --digit: #60478a; --orbit: #bfb0d5; --dot: #c85830;
+      font: 100%/1.5 "Segoe UI", system-ui, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #16141d; --ink: #f4efff; --muted: #c0b8cc; --line: #443c51;
+        --glow: #30263f; --button: #e3d6ff; --on-button: #241939; --hover: #f0e9ff;
+        --digit: #d0b9f4; --orbit: #695b7f; --dot: #ffa173;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; min-height: 100svh; display: grid; align-items: center;
+      padding: clamp(24px, 6vw, 88px); color: var(--ink); background: var(--paper);
+      background-image: radial-gradient(ellipse at 75% 45%, var(--glow), transparent 58%);
+    }
+    main { width: min(100%, 64rem); margin-inline: auto; }
+    .scene { display: grid; grid-template-columns: 1.15fr 1fr; gap: 5%; align-items: center; }
+    h1 { margin: 0; max-width: 16ch; font-size: clamp(2.4rem, 4.5vw, 4.5rem); line-height: 1.06; letter-spacing: -.045em; font-weight: 620; text-wrap: balance; }
+    p { max-width: 40ch; margin: 1.35rem 0 1.6rem; color: var(--muted); font-size: 1.0625rem; }
+    a { display: inline-flex; align-items: center; gap: 1.25rem; min-height: 48px; padding: .65rem 1.25rem; border-radius: .55rem; background: var(--button); color: var(--on-button); font-weight: 600; text-decoration: none; }
+    a:hover { background: var(--hover); } a:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
+    .status { position: relative; display: grid; place-items: center; isolation: isolate; aspect-ratio: 1.8; color: var(--digit); font: 560 clamp(4rem, 10.5vw, 9.5rem)/1 ui-monospace, monospace; letter-spacing: -.09em; }
+    .status::before { content: ""; position: absolute; z-index: -1; inset: 12% 1%; border: 1px solid var(--orbit); border-radius: 50%; transform: rotate(-17deg); }
+    .status::after { content: ""; position: absolute; right: 12%; top: 9%; width: .72rem; aspect-ratio: 1; background: var(--dot); border-radius: 50%; }
+    footer { display: flex; flex-wrap: wrap; gap: .25rem .85rem; margin-top: clamp(2rem, 6vw, 5rem); border-top: 1px solid var(--line); padding-top: 1rem; color: var(--muted); font-size: .875rem; }
+    code { overflow-wrap: anywhere; user-select: all; }
+    @media (max-width: 44rem) {
+      main { max-width: 30rem; } .scene { grid-template-columns: 1fr; gap: 1.5rem; }
+      .status { grid-row: 1; width: min(14rem, 75%); font-size: 4.8rem; }
+    }
+    @media (forced-colors: active) { a { border: 1px solid ButtonText; } }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="scene">
+      <section>
+        <h1>{{title}}</h1>
+        <p>{{description}}</p>
+        <a href="">{{retry}} <span aria-hidden="true">↻</span></a>
+      </section>
+      <div class="status">{{status}}</div>
+    </div>
+    <footer><span>{{id}}</span><code>{{requestId}}</code></footer>
+  </main>
+</body>
+</html>
