@@ -827,11 +827,14 @@ const createProxyRequestHandler = ({
       }
     };
 
-    const failRequest = (error) => {
-      const result = withUpstreamContext(classifyProxyError(error), {
+    const classifyFailure = (error) =>
+      withUpstreamContext(classifyProxyError(error), {
         upstreamRequestId: observedUpstreamRequestId,
         upstreamStatusCode: observedStatusCode
       });
+
+    const failRequest = (error) => {
+      const result = classifyFailure(error);
       stopUpstream(error);
 
       if (result.respond) {
@@ -850,13 +853,13 @@ const createProxyRequestHandler = ({
         'REVERSE_PROXY_DOWNSTREAM_DISCONNECT',
         'Downstream client disconnected before the proxy completed'
       );
+      // Destroying the upstream response can synchronously emit 'aborted'.
+      finalize(classifyFailure(error));
       abortUpstreamSilently();
 
       if (!res.destroyed) {
         res.destroy();
       }
-
-      finalize(classifyProxyError(error));
     };
 
     addListener(cleanupFns, req, 'aborted', cancelFromDownstream);

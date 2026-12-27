@@ -1562,9 +1562,11 @@ test('overload returns 503 when max parallel requests is reached', async (t) => 
   assert.equal(fixture.tracker.snapshot().currentParallelRequests, 0);
 });
 
-test('downstream disconnect aborts upstream work and logs cancellation', async (t) => {
+test('downstream disconnect during a response aborts upstream work and logs cancellation', async (t) => {
   let upstreamClosed = false;
   const upstreamServer = http.createServer((_req, res) => {
+    res.setHeader('x-request-id', 'interrupted-request');
+    res.write('partial');
     res.on('close', () => {
       upstreamClosed = true;
     });
@@ -1595,10 +1597,7 @@ test('downstream disconnect aborts upstream work and logs cancellation', async (
 
     client.on('error', () => resolve());
     client.on('close', resolve);
-    setTimeout(() => {
-      client.destroy();
-      resolve();
-    }, 25);
+    client.once('data', () => client.destroy());
   });
 
   await waitFor(() => upstreamClosed);
@@ -1607,6 +1606,8 @@ test('downstream disconnect aborts upstream work and logs cancellation', async (
   const entry = fixture.logStore.snapshot(fixture.tracker.snapshot()).entries[0];
   assert.equal(entry.resultCategory, 'cancelled');
   assert.equal(entry.resultType, 'downstream_disconnect');
+  assert.equal(entry.upstreamRequestId, 'interrupted-request');
+  assert.equal(entry.upstreamStatusCode, 200);
 });
 
 test('premature upstream close releases concurrency and records the failure', async (t) => {
